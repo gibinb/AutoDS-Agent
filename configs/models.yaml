@@ -1,8 +1,9 @@
 # Free-tier limits copied from your AI Studio dashboard on 2026-12-12.
 # Re-check https://aistudio.google.com/rate-limit before big evaluation runs.
 #
-# IMPORTANT: verify each model ID in AI Studio (the model page shows the exact ID).
-# Models with a wrong ID are skipped automatically (404 -> disabled for the session),
+# Model IDs checked against client.models.list() on 2026-12-13
+# (gemini-3-flash removed: no such ID in the API list).
+# A wrong ID is skipped automatically (404 -> disabled for the session),
 # so a typo here will not crash the agent, but that model will not be used.
 
 quota_timezone: America/Los_Angeles   # daily quotas reset at midnight Pacific (~1:30 PM IST in winter)
@@ -14,7 +15,6 @@ pools:
   strong:
     - {id: gemini-3.8-flash,  rpm: 5, tpm: 250000, rpd: 20}
     - {id: gemini-3.6-flash,  rpm: 5, tpm: 250000, rpd: 20}
-    - {id: gemini-3-flash,    rpm: 5, tpm: 250000, rpd: 20}
     - {id: gemini-4-hydrogen, rpm: 5, tpm: 250000, rpd: 20}
 
   # Many calls: Coder, Debugger
@@ -24,8 +24,8 @@ pools:
 
   # Tiny prompts only (TPM is just 16K): summaries, small fixes
   overflow:
-    - {id: gemma-4-26b-it, rpm: 30, tpm: 16000, rpd: 14400}
-    - {id: gemma-4-31b-it, rpm: 30, tpm: 16000, rpd: 14400}
+    - {id: gemma-4-26b-a4b-it, rpm: 30, tpm: 16000, rpd: 14400}
+    - {id: gemma-4-31b-it,     rpm: 30, tpm: 16000, rpd: 14400}
 
 # If every model in the first pool is used up, try the next pools in order.
 fallback:
