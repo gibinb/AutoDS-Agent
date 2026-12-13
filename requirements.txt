@@ -1,0 +1,8 @@
+# Week 1 packages (local environment). The ML libraries live inside the Docker sandbox image.
+pandas
+numpy
+pyyaml
+python-dotenv
+google-genai
+tzdata
+pytest
