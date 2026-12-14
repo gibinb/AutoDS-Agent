@@ -4,7 +4,7 @@ An agent that turns a messy CSV and a goal in plain English into a validated ML 
 reproducible notebook. LLM-written code runs in a locked-down Docker sandbox; every number in the
 results comes from running code, never from the LLM.
 
-**Status:** Week 1 (setup, sandbox, profiler, LLM router). Agent loop arrives in Weeks 2 to 4.
+**Status:** Week 1 done (setup, sandbox, profiler, LLM router) plus Week 1 extras (model health check, real ML job in the sandbox, column-relations leak hints, planted-failure generator). Agent loop arrives in Weeks 2 to 4.
 
 ## Quick start (Windows PowerShell, venv active)
 
@@ -15,7 +15,11 @@ python scripts/cli.py sandbox-test                 # should end with: SANDBOX CH
 python -m pytest -q                                # Docker tests run automatically when Docker + image exist
 python scripts/cli.py llm-models                   # pools and today's usage
 python scripts/cli.py llm-test --tier workhorse    # one tiny request (uses 1 quota unit)
-python scripts/cli.py profile data/yourfile.csv --target churn
+python scripts/cli.py profile data/telco.csv --target Churn
+python scripts/cli.py llm-check                    # one tiny request to every model (about 7 quota units)
+python scripts/cli.py sandbox-ml-test data/telco.csv --target Churn            # real ML job inside the sandbox
+python scripts/cli.py sandbox-ml-test data/titanic.csv --target survived --drop alive   # honest score without the leaking column
+python scripts/cli.py damage data/titanic.csv --target survived --level medium --seed 1  # plant problems, score the profiler
 ```
 
 ## Layout
@@ -24,7 +28,7 @@ python scripts/cli.py profile data/yourfile.csv --target churn
 |---|---|
 | `agent/` | `llm.py`: tiered model router, rate limits, daily quota, cache, replay mode |
 | `sandbox/` | Dockerfile and `runner.py` (the locked-down code runner) |
-| `tools/` | `profile_dataset.py`: deterministic data profiler (no LLM inside) |
+| `tools/` | `profile_dataset.py` (profiler), `column_relations.py` (copies, recodings, target leaks), `damage_dataset.py` (planted-failure generator + scorer), `sandbox_ml_check.py` (real ML job template). No LLM inside any of them |
 | `configs/` | `models.yaml`: free-tier limits and model IDs |
 | `scripts/` | `cli.py` |
 | `tests/` | unit tests (Docker tests are skipped when Docker is not available) |
