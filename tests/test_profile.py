@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 
 from tools.profile_dataset import load_table, profile_dataframe, profile_file, summarize_for_llm
@@ -81,3 +82,87 @@ def test_summary_has_no_raw_rows_and_respects_limit(tmp_path):
     s = summarize_for_llm(p, max_chars=400)
     assert len(s) <= 400 + 20
     assert "Kottayam,450" not in s
+
+
+# ---------- Week 1 extras: fixes found on the real Telco and Titanic files ----------
+def test_few_whole_numbers_become_categorical_but_real_numbers_stay_numeric():
+    n = 200
+    df = pd.DataFrame({
+        "senior": ["0", "1"] * (n // 2),                       # 0/1 flag
+        "pclass": ["1", "2", "3", "3"] * (n // 4),             # classes stored as numbers
+        "age": [str(20 + (i % 60) + 0.5) for i in range(n)],   # real numbers (not whole)
+        "tenure": [str(i % 73) for i in range(n)],             # many whole numbers: stays numeric
+    })
+    cols = {c["name"]: c for c in profile_dataframe(df, relations=False)["columns"]}
+    assert cols["senior"]["kind"] == "categorical" and cols["senior"]["numeric_coded"]
+    assert cols["pclass"]["kind"] == "categorical"
+    assert cols["age"]["kind"] == "numeric"
+    assert cols["tenure"]["kind"] == "numeric"
+
+
+def test_duplicates_without_key_ask_the_user_and_with_key_are_true_duplicates():
+    base = pd.DataFrame({"a": ["x", "y", "z", "x"] * 10, "b": ["1", "2", "3", "1"] * 10})   # many repeated rows, no key
+    p = profile_dataframe(base, relations=False)
+    assert p["duplicates"]["key_columns"] == []
+    assert "Ask the user" in p["duplicates"]["advice"]
+    assert any("never drop them automatically" in w for w in p["warnings"])
+
+    keyed = pd.DataFrame({"id": [str(i) for i in range(60)], "v": ["a", "b", "c"] * 20})
+    keyed = pd.concat([keyed, keyed.iloc[:2]], ignore_index=True)    # two true duplicates, key included
+    p2 = profile_dataframe(keyed, relations=False)
+    assert p2["duplicates"]["key_columns"] == ["id"]
+    assert "true duplicates" in p2["duplicates"]["advice"]
+
+
+def test_blank_cells_in_a_numeric_column_get_a_specific_warning():
+    n = 300
+    df = pd.DataFrame({"total": [str(i * 1.5) for i in range(n)], "tenure": [str(i % 50 + 1) for i in range(n)]})
+    df.loc[:2, "total"] = ""                                         # 3 blanks = 1%
+    p = profile_dataframe(df, relations=False)
+    assert any("'total' is numeric but has 3 blank cells" in w for w in p["warnings"])
+
+
+def test_notable_missing_values_get_a_warning_from_five_percent():
+    n = 200
+    df = pd.DataFrame({"a": [str(i) + ".5" for i in range(n)], "b": ["u", "v"] * (n // 2)})
+    df.loc[:19, "a"] = ""                                            # 10% missing
+    p = profile_dataframe(df, relations=False)
+    assert any("'a' has 10.0% missing values" in w for w in p["warnings"])
+
+
+def test_outlier_warning_not_given_for_numeric_coded_categories():
+    n = 300
+    counts = ["0"] * 250 + ["1"] * 30 + ["2"] * 15 + ["8"] * 5          # a small count column with a long tail
+    df = pd.DataFrame({"sibsp": counts, "x": [str(i) + ".1" for i in range(n)]})
+    p = profile_dataframe(df, relations=False)
+    assert not any("'sibsp' has many outliers" in w for w in p["warnings"])
+
+
+def test_dirty_category_with_many_variants_is_still_checked_for_inconsistent_labels():
+    # 4 real cities, but case variants and misspellings push the distinct count past 20.
+    rng = np.random.default_rng(0)
+    base = rng.choice(["Kottayam", "Kochi", "Thrissur", "Kollam"], 600)
+    vals = []
+    for i, v in enumerate(base):
+        if i % 7 == 0:
+            vals.append(v.upper())
+        elif i % 11 == 0:
+            vals.append(v.lower())
+        elif i % 13 == 0:
+            vals.append(v[:-1] + "x" + str(i % 9))       # misspelling variants
+        else:
+            vals.append(v)
+    df = pd.DataFrame({"city": vals, "x": [str(i) + ".5" for i in range(600)]})
+    col = {c["name"]: c for c in profile_dataframe(df, relations=False)["columns"]}["city"]
+    assert col["n_unique"] > 20
+    assert col.get("inconsistent_labels")
+
+
+def test_blank_cell_warnings_are_grouped_when_many_columns_have_them():
+    n = 300
+    df = pd.DataFrame({f"m{i}": [str(j) + ".5" for j in range(n)] for i in range(4)})
+    for c in df.columns:
+        df.loc[:1, c] = ""                                            # same 2 rows blank in 4 columns
+    p = profile_dataframe(df, relations=False)
+    blank_warnings = [w for w in p["warnings"] if "blank cells" in w]
+    assert len(blank_warnings) == 1 and "4 numeric columns" in blank_warnings[0]

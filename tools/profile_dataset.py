@@ -59,6 +59,11 @@ def _to_numeric_text(t: pd.Series) -> pd.Series:
     return pd.to_numeric(cleaned, errors="coerce")
 
 
+def _norm_unique(t: pd.Series) -> int:
+    """Number of distinct values after ignoring case and repeated spaces."""
+    return int(t.str.lower().str.replace(r"\s+", " ", regex=True).nunique())
+
+
 def _norm_label(v: str) -> str:
     return re.sub(r"\s+", " ", v.strip().lower())
 
@@ -78,11 +83,13 @@ def _profile_column(name: str, raw: pd.Series, n_rows: int) -> dict:
         if pd.api.types.is_numeric_dtype(raw)
         else int(raw.astype("string").str.strip().str.lower().isin(tokens).sum())
     )
+    blanks = 0 if pd.api.types.is_numeric_dtype(raw) else int(raw.astype("string").str.strip().eq("").sum())
     non_null = t.dropna()
     missing = n_rows - len(non_null)
     col["missing"] = int(missing)
     col["missing_pct"] = round(100 * missing / max(n_rows, 1), 2)
     col["placeholder_tokens"] = placeholders  # N/A, -, ? etc. treated as missing
+    col["blank_cells"] = blanks               # empty cells (normal missing values)
     col["n_unique"] = int(non_null.nunique())
 
     if len(non_null) == 0:
@@ -113,6 +120,11 @@ def _profile_column(name: str, raw: pd.Series, n_rows: int) -> dict:
             col["kind"] = "constant"
         elif col["n_unique"] >= 0.95 * len(non_null) and len(non_null) > 20 and (s % 1 == 0).all():
             col["kind"] = "id_like"
+        elif (s % 1 == 0).all() and col["n_unique"] <= 10 and col["n_unique"] <= 0.5 * len(non_null):
+            # A handful of whole numbers (0/1 flags, 1/2/3 classes, small counts) behaves like a category.
+            col["kind"] = "categorical"
+            col["numeric_coded"] = True
+            col["top_values"] = {str(k)[:40]: int(v) for k, v in non_null.value_counts().head(5).items()}
         return col
 
     sample = non_null.sample(min(200, len(non_null)), random_state=0)
@@ -128,14 +140,14 @@ def _profile_column(name: str, raw: pd.Series, n_rows: int) -> dict:
         col["kind"] = "constant"
     elif uniq_ratio >= 0.95 and len(non_null) > 20:
         col["kind"] = "id_like"
-    elif col["n_unique"] <= max(20, 0.05 * len(non_null)):
-        col["kind"] = "categorical"
+    elif col["n_unique"] <= max(20, 0.05 * len(non_null)) or _norm_unique(non_null) <= max(20, 0.05 * len(non_null)):
+        col["kind"] = "categorical"   # case/spacing noise alone must not push a category column out of this group
     else:
         col["kind"] = "text_high_cardinality"
 
     top = non_null.value_counts().head(5)
     col["top_values"] = {str(k)[:40]: int(v) for k, v in top.items()}
-    if col["kind"] == "categorical":
+    if col["kind"] in ("categorical", "text_high_cardinality") and col["n_unique"] <= 200:
         groups: dict[str, set[str]] = {}
         for v in non_null.unique():
             groups.setdefault(_norm_label(str(v)), set()).add(str(v))
@@ -145,7 +157,21 @@ def _profile_column(name: str, raw: pd.Series, n_rows: int) -> dict:
     return col
 
 
-def profile_dataframe(df: pd.DataFrame, target: str | None = None) -> dict:
+def _duplicate_info(df: pd.DataFrame, columns: list[dict]) -> dict:
+    total = int(df.duplicated().sum())
+    keys = [c["name"] for c in columns if c["kind"] == "id_like"]
+    info: dict = {"rows": total, "pct": round(100 * total / max(len(df), 1), 2), "key_columns": keys}
+    if total == 0:
+        info["advice"] = "no duplicate rows"
+    elif keys:
+        info["advice"] = "rows repeat even though a key column exists, so they are true duplicates (remove after the user approves the plan)"
+    else:
+        info["advice"] = ("no ID or key column, so identical rows may be different records (for example different people "
+                          "with the same attributes). Ask the user before removing; never drop them automatically")
+    return info
+
+
+def profile_dataframe(df: pd.DataFrame, target: str | None = None, relations: bool = True) -> dict:
     n_rows, n_cols = df.shape
     p: dict = {
         "n_rows": int(n_rows),
@@ -154,26 +180,43 @@ def profile_dataframe(df: pd.DataFrame, target: str | None = None) -> dict:
         "columns": [_profile_column(c, df[c], n_rows) for c in df.columns],
         "warnings": [],
     }
+    p["duplicates"] = _duplicate_info(df, p["columns"])
     w = p["warnings"]
+    blank_numeric: list[tuple[str, int]] = []
     if p["duplicate_rows"]:
-        w.append(f"{p['duplicate_rows']} duplicate rows")
+        d = p["duplicates"]
+        w.append(f"{d['rows']} duplicate rows ({d['pct']}%): {d['advice']}")
     for c in p["columns"]:
         n = c["name"]
-        if c.get("missing_pct", 0) >= 40:
-            w.append(f"'{n}' is {c['missing_pct']}% missing")
+        mp = c.get("missing_pct", 0)
+        if mp >= 40:
+            w.append(f"'{n}' is mostly missing ({mp}%)")
+        elif mp >= 5:
+            w.append(f"'{n}' has {mp}% missing values")
         if c["kind"] == "constant":
             w.append(f"'{n}' is constant (useless)")
         if c["kind"] == "id_like":
             w.append(f"'{n}' looks like an ID (do not use as a feature)")
         if c["kind"] == "numeric_as_text":
             w.append(f"'{n}' holds numbers stored as text")
+        if c.get("kind") in ("numeric", "numeric_as_text") and 0 < c.get("blank_cells", 0) and mp < 5:
+            blank_numeric.append((n, c["blank_cells"]))
         if c.get("placeholder_tokens"):
             w.append(f"'{n}' uses placeholder tokens for missing ({c['placeholder_tokens']} cells)")
         if c.get("inconsistent_labels"):
             w.append(f"'{n}' has inconsistent labels, e.g. {c['inconsistent_labels'][0]}")
-        if c.get("outliers_iqr", 0) > max(3, 0.05 * n_rows):
-            w.append(f"'{n}' has many outliers ({c['outliers_iqr']})")
+        if c["kind"] in ("numeric", "numeric_as_text") and c.get("outliers_iqr", 0) > max(3, 0.05 * n_rows):
+            w.append(f"'{n}' has many outliers ({c['outliers_iqr']}); they may be real values, so flag only")
 
+    if 0 < len(blank_numeric) <= 2:
+        for n, k in blank_numeric:
+            w.append(f"'{n}' is numeric but has {k} blank cells; check whether they are special cases "
+                     "(for example new or incomplete records) before imputing")
+    elif blank_numeric:
+        listing = ", ".join(f"{n} ({k})" for n, k in blank_numeric[:8])
+        more = f" and {len(blank_numeric) - 8} more" if len(blank_numeric) > 8 else ""
+        w.append(f"{len(blank_numeric)} numeric columns have a few blank cells: {listing}{more}; the same rows may be incomplete. "
+                 "Check whether they are special cases before imputing")
     if target:
         if target not in df.columns:
             raise ValueError(f"Target column '{target}' not found. Columns: {list(df.columns)}")
@@ -194,6 +237,11 @@ def profile_dataframe(df: pd.DataFrame, target: str | None = None) -> dict:
         if info["missing"]:
             w.append(f"target '{target}' has {info['missing']} missing values")
         p["target"] = info
+    if relations:
+        from tools.column_relations import find_relations, relation_warnings
+
+        p["relations"] = find_relations(df, target)
+        w.extend(relation_warnings(p["relations"], target))
     return p
 
 
@@ -214,12 +262,17 @@ def summarize_for_llm(p: dict, max_chars: int = 6000) -> str:
     if p["warnings"]:
         lines.append("Warnings:")
         lines += [f"- {x}" for x in p["warnings"]]
+    rel = p.get("relations") or {}
+    if rel.get("near_functional"):
+        top = "; ".join(f"{r['determinant']} -> {r['determined']}" for r in rel["near_functional"][:5])
+        lines.append(f"Derived-column hints: {top}")
     lines.append("Columns (name | kind | missing% | details):")
     for c in p["columns"]:
         if c["kind"].startswith("numeric"):
             d = f"min {c.get('min')}, max {c.get('max')}, mean {c.get('mean')}, outliers {c.get('outliers_iqr')}"
         elif "top_values" in c:
-            d = f"{c['n_unique']} unique, top: {c['top_values']}"
+            coded = ", whole-number codes" if c.get("numeric_coded") else ""
+            d = f"{c['n_unique']} unique{coded}, top: {c['top_values']}"
         else:
             d = f"{c['n_unique']} unique"
         lines.append(f"{c['name']} | {c['kind']} | {c['missing_pct']}% | {d}")
