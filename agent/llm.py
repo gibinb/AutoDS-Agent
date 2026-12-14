@@ -33,6 +33,10 @@ class QuotaExhausted(RuntimeError):
     """Every model in every allowed pool is used up (or unavailable) right now."""
 
 
+class MissingAPIKey(RuntimeError):
+    """GEMINI_API_KEY is not set. Never confused with 'model not found'."""
+
+
 class ReplayMiss(RuntimeError):
     """Replay mode is on, but this request is not in the cache."""
 
@@ -65,7 +69,7 @@ class GeminiBackend:
         load_dotenv(ROOT / ".env")
         key = os.environ.get("GEMINI_API_KEY")
         if not key:
-            raise RuntimeError("GEMINI_API_KEY not found. Put it in .env (never commit that file).")
+            raise MissingAPIKey("GEMINI_API_KEY not found. Put it in .env (never commit that file).")
         from google import genai
 
         self.client = genai.Client(api_key=key)
@@ -94,10 +98,12 @@ class GeminiBackend:
 
 
 def _classify_error(exc: Exception) -> str:
+    if isinstance(exc, MissingAPIKey):
+        return "fatal"
     msg = str(exc).lower()
     if "429" in msg or "resource_exhausted" in msg or "quota" in msg:
         return "quota_day" if ("per day" in msg or "daily" in msg or "perday" in msg) else "quota"
-    if "404" in msg or "not_found" in msg or "not found" in msg:
+    if "404" in msg or "not_found" in msg or "is not found" in msg:
         return "notfound"
     if any(c in msg for c in ("500", "502", "503", "504", "unavailable", "deadline", "timeout")):
         return "transient"
@@ -168,10 +174,15 @@ class LLMClient:
                 continue
             if wait > 0:
                 self._sleep(wait)
-            for attempt in (1, 2):  # one retry for transient server errors
+            max_out = max_output_tokens
+            for attempt in (1, 2):  # one retry (transient server error, or an empty reply)
+                if attempt == 2:
+                    extra = self._pace_wait(spec)
+                    if extra > 0:
+                        self._sleep(extra)
                 start = self._clock()
                 try:
-                    text, pt, ot = self._get_backend().generate(spec.id, system, prompt, temperature, max_output_tokens)
+                    text, pt, ot = self._get_backend().generate(spec.id, system, prompt, temperature, max_out)
                 except Exception as exc:  # noqa: BLE001 - classified below
                     kind = _classify_error(exc)
                     if kind == "transient" and attempt == 1:
@@ -189,7 +200,16 @@ class LLMClient:
                     problems.append(f"{spec.id}: {kind}")
                     break
                 self._last_call[spec.id] = self._clock()
-                self._bump_usage(spec)
+                self._bump_usage(spec)  # the call happened, so it counts against the quota
+                if not text.strip():
+                    # Thinking models can spend the whole token budget on thinking and return nothing.
+                    bigger = min(max_out * 2, 16384)
+                    fits = est_tokens + (bigger - max_out) <= spec.tpm * self.margin
+                    if attempt == 1 and bigger > max_out and fits:
+                        max_out = bigger
+                        continue
+                    problems.append(f"{spec.id}: empty response")
+                    break  # never cache an empty answer; try the next model
                 resp = LLMResponse(text, spec.id, tier, False, self._clock() - start, pt, ot)
                 cache_file.write_text(
                     json.dumps({"text": text, "model": spec.id, "prompt_tokens": pt, "output_tokens": ot}),
@@ -209,6 +229,65 @@ class LLMClient:
         """(pool, model id, used today, daily limit) for the `llm-models` command."""
         counts = self._load_usage()["counts"]
         return [(p, m.id, counts.get(m.id, 0), m.rpd) for p, ms in self.pools.items() for m in ms]
+
+    def health_check(
+        self,
+        pools: list[str] | None = None,
+        prompt: str = "Reply with exactly five words.",
+        small_tokens: int = 128,
+        large_tokens: int = 1024,
+    ) -> list[dict]:
+        """Send one tiny request to every configured model and report what happened.
+
+        Costs 1 request per model (2 if a model answers with an empty reply at `small_tokens`).
+        Bypasses the cache and the tier routing on purpose. Calls count against the daily quota.
+        """
+        self._get_backend()          # raises MissingAPIKey once, clearly, instead of failing per model
+        rows = []
+        for pool, specs in self.pools.items():
+            if pools and pool not in pools:
+                continue
+            for spec in specs:
+                rows.append(self._probe(pool, spec, prompt, small_tokens, large_tokens))
+        return rows
+
+    def _probe(self, pool: str, spec: ModelSpec, prompt: str, small: int, large: int) -> dict:
+        row = {"pool": pool, "model": spec.id, "status": "", "latency_s": None, "note": ""}
+        if self._load_usage()["counts"].get(spec.id, 0) >= int(spec.rpd * self.margin):
+            row.update(status="skipped", note="daily quota already used")
+            return row
+        wait = self._pace_wait(spec)
+        if wait > 0:
+            self._sleep(wait)
+        used = 0
+        for tokens in (small, large):
+            start = self._clock()
+            try:
+                text, _pt, _ot = self._get_backend().generate(spec.id, "", prompt, 0.0, tokens)
+            except Exception as exc:  # noqa: BLE001
+                kind = _classify_error(exc)
+                status = {"notfound": "not_found", "quota": "quota", "quota_day": "quota", "transient": "server_error"}.get(kind, "error")
+                if kind == "quota_day":
+                    self._mark_day_used(spec)
+                row.update(status=status, note=str(exc).replace("\n", " ")[:140])
+                return row
+            self._last_call[spec.id] = self._clock()
+            self._bump_usage(spec)
+            used += 1
+            row["latency_s"] = round(self._clock() - start, 2)
+            if text.strip():
+                row["status"] = "ok" if tokens == small else "ok_needs_more_tokens"
+                row["note"] = text.strip().replace("\n", " ")[:60]
+                if tokens == large:
+                    row["note"] = f"EMPTY at {small} tokens, fine at {large}. Use bigger max_output_tokens. " + row["note"]
+                return row
+            if tokens == large:
+                break
+            extra = self._pace_wait(spec)
+            if extra > 0:
+                self._sleep(extra)
+        row.update(status="empty", note=f"empty reply even at {large} tokens")
+        return row
 
     # ---------- internals ----------
     def _get_backend(self):

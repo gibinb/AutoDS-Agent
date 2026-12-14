@@ -164,3 +164,112 @@ def test_transient_error_retries_once(tmp_path):
     r = c.complete("x", tier="workhorse")
     assert r.model == "W1" and be.calls == ["W1", "W1"]
     assert 2.0 in clock.slept
+
+
+# ---------- empty replies (thinking models that use up the token budget) ----------
+class TokenSensitiveBackend(FakeBackend):
+    """Returns an empty reply when max_output_tokens is below `need` for the listed models."""
+
+    def __init__(self, need=None, script=None):
+        super().__init__(script)
+        self.need = need or {}
+        self.tokens_seen = []
+
+    def generate(self, model_id, system, prompt, temperature, max_output_tokens):
+        self.tokens_seen.append((model_id, max_output_tokens))
+        if max_output_tokens < self.need.get(model_id, 0):
+            self.calls.append(model_id)
+            return "", 10, 0
+        return super().generate(model_id, system, prompt, temperature, max_output_tokens)
+
+
+def test_empty_reply_retries_once_with_double_the_tokens(tmp_path):
+    be = TokenSensitiveBackend(need={"W1": 1000})
+    c, _ = client(tmp_path, be)
+    r = c.complete("x", tier="workhorse", max_output_tokens=512)
+    assert r.model == "W1" and r.text.startswith("answer from W1")
+    assert [t for m, t in be.tokens_seen if m == "W1"] == [512, 1024]
+    assert c.usage_today()["W1"] == 2          # both calls count against the quota
+
+
+def test_empty_reply_is_never_cached_and_falls_through(tmp_path):
+    be = TokenSensitiveBackend(need={"W1": 10**9, "G1": 10**9})
+    c, _ = client(tmp_path, be)
+    with pytest.raises(QuotaExhausted) as e:
+        c.complete("y", tier="workhorse", max_output_tokens=256)
+    assert "empty response" in str(e.value)
+    assert not list((tmp_path / "cache" / "llm").glob("*.json"))
+
+
+def test_empty_reply_counts_against_quota(tmp_path):
+    be = TokenSensitiveBackend(need={"W1": 10**9, "G1": 10**9})
+    c, _ = client(tmp_path, be)
+    with pytest.raises(QuotaExhausted):
+        c.complete("y", tier="workhorse", max_output_tokens=256)
+    assert c.usage_today()["W1"] >= 1   # the call really happened
+
+
+# ---------- health check ----------
+def test_health_check_reports_every_model(tmp_path):
+    be = FakeBackend({
+        "S1": [RuntimeError("404 NOT_FOUND: model not found")],
+        "S2": [RuntimeError("429 RESOURCE_EXHAUSTED: rate limit")],
+    })
+    c, _ = client(tmp_path, be)
+    rows = {r["model"]: r for r in c.health_check()}
+    assert rows["S1"]["status"] == "not_found"
+    assert rows["S2"]["status"] == "quota"
+    assert rows["W1"]["status"] == "ok" and rows["W1"]["latency_s"] is not None
+    assert rows["G1"]["status"] == "ok"
+    assert len(rows) == 4
+
+
+def test_health_check_detects_models_that_need_more_tokens(tmp_path):
+    be = TokenSensitiveBackend(need={"S1": 500})
+    c, _ = client(tmp_path, be)
+    rows = {r["model"]: r for r in c.health_check(pools=["strong"], small_tokens=128, large_tokens=1024)}
+    assert rows["S1"]["status"] == "ok_needs_more_tokens"
+    assert "EMPTY at 128" in rows["S1"]["note"]
+    assert rows["S2"]["status"] == "ok"
+    assert c.usage_today()["S1"] == 2   # two real calls were spent on S1
+    assert c.usage_today()["S2"] == 1
+
+
+def test_health_check_skips_models_whose_daily_quota_is_used(tmp_path):
+    c, _ = client(tmp_path, FakeBackend(), strong_rpd=1)
+    c.complete("a", tier="strong")                      # uses S1's single daily request
+    rows = {r["model"]: r for r in c.health_check(pools=["strong"])}
+    assert rows["S1"]["status"] == "skipped"
+    assert rows["S2"]["status"] == "ok"
+
+
+# ---------- a missing API key must never look like "model not found" ----------
+from agent.llm import MissingAPIKey, _classify_error
+
+
+def test_missing_key_is_not_classified_as_model_not_found():
+    assert _classify_error(MissingAPIKey("GEMINI_API_KEY not found. Put it in .env")) == "fatal"
+    assert _classify_error(RuntimeError("API key not found")) != "notfound"
+    assert _classify_error(RuntimeError("models/x is not found for API version v1beta")) == "notfound"
+
+
+def test_missing_key_stops_the_router_and_disables_nothing(tmp_path):
+    class NoKeyBackend:
+        def generate(self, *a, **k):
+            raise MissingAPIKey("GEMINI_API_KEY not found")
+
+    c, _ = client(tmp_path, NoKeyBackend())
+    with pytest.raises(MissingAPIKey):
+        c.complete("x", tier="workhorse")
+    assert c._disabled == set()
+    assert c.usage_today() == {}
+
+
+def test_health_check_raises_once_when_the_key_is_missing(tmp_path):
+    class Boom(LLMClient):
+        def _get_backend(self):
+            raise MissingAPIKey("GEMINI_API_KEY not found")
+
+    c = Boom(config_path=make_config(tmp_path), cache_dir=tmp_path / "cache")
+    with pytest.raises(MissingAPIKey):
+        c.health_check()
