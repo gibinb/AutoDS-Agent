@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from tools.column_relations import find_relations, relation_warnings
+from tools.column_relations import find_relations
 from tools.profile_dataset import profile_dataframe
 
 
