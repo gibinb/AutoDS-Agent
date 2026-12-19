@@ -4,7 +4,7 @@ An agent that turns a messy CSV and a goal in plain English into a validated ML 
 reproducible notebook. LLM-written code runs in a locked-down Docker sandbox; every number in the
 results comes from running code, never from the LLM.
 
-**Status:** Week 1 done (setup, sandbox, profiler, LLM router) plus Week 1 extras (model health check, real ML job in the sandbox, column-relations leak hints, planted-failure generator). Agent loop arrives in Weeks 2 to 4.
+**Status (Week 2):** `run` builds a baseline (split + locked holdout + 3 models in the sandbox + MLflow). **Earlier:** Week 1 done (setup, sandbox, profiler, LLM router) plus Week 1 extras (model health check, real ML job in the sandbox, column-relations leak hints, planted-failure generator). Agent loop arrives in Weeks 2 to 4.
 
 ## Quick start (Windows PowerShell, venv active)
 
@@ -20,6 +20,9 @@ python scripts/cli.py llm-check                    # one tiny request to every m
 python scripts/cli.py sandbox-ml-test data/telco.csv --target Churn            # real ML job inside the sandbox
 python scripts/cli.py sandbox-ml-test data/titanic.csv --target survived --drop alive   # honest score without the leaking column
 python scripts/cli.py damage data/titanic.csv --target survived --level medium --seed 1  # plant problems, score the profiler
+python scripts/cli.py run data/telco.csv "predict churn" --target Churn                  # Week 2: the baseline to beat
+python scripts/cli.py run data/titanic.csv --target survived --drop-leaks --final       # leak columns removed, holdout scored once
+mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db                                 # browse logged runs at http://localhost:5000
 ```
 
 ## Layout

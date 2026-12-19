@@ -42,6 +42,7 @@ SEED = __SEED__
 N_SPLITS = __N_SPLITS__
 OUT_DIR = __OUT_DIR__
 DROP = __DROP__
+SYMBOLS = "[,\\s$" + chr(0x20B9) + chr(0x20AC) + chr(0xA3) + "%]"   # code points: works in Python re and Arrow regex
 TOKENS = {"", "na", "n/a", "nan", "null", "none", "-", "--", "?", "unknown", "missing", "#n/a", "nil"}
 t_all = time.time()
 
@@ -75,7 +76,7 @@ for c in df.columns:
     if len(nn) == 0 or nn.nunique() <= 1:
         dropped[c] = "empty or constant"; continue
     plain = pd.to_numeric(nn, errors="coerce")
-    cleaned = pd.to_numeric(nn.str.replace(r"[,\s$\u20b9\u20ac\u00a3%]", "", regex=True), errors="coerce")
+    cleaned = pd.to_numeric(nn.str.replace(SYMBOLS, "", regex=True), errors="coerce")
     if plain.notna().mean() >= 0.9:
         df[c] = pd.to_numeric(s, errors="coerce")
         nunique, whole = plain.nunique(), bool((plain.dropna() % 1 == 0).all())
@@ -83,7 +84,7 @@ for c in df.columns:
             dropped[c] = "ID-like"; continue
         num_cols.append(c)
     elif cleaned.notna().mean() >= 0.9:
-        df[c] = pd.to_numeric(s.str.replace(r"[,\s$\u20b9\u20ac\u00a3%]", "", regex=True), errors="coerce")
+        df[c] = pd.to_numeric(s.str.replace(SYMBOLS, "", regex=True), errors="coerce")
         num_cols.append(c)
     else:
         if nn.nunique() >= 0.95 * len(nn) and len(nn) > 20:

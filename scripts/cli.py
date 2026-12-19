@@ -10,7 +10,10 @@
   python scripts/cli.py damage data/titanic.csv --target survived [--level medium] [--seed 1]
                                                           plant known problems in a clean file and score the profiler
 
-`run data.csv "goal"` arrives in Week 2 (baseline) and Week 3 (agent loop).
+  python scripts/cli.py run data/telco.csv "predict churn" --target Churn [--final] [--drop-leaks] [--drop a,b]
+                                                          WEEK 2: baseline run (split, locked holdout, 3 models in the sandbox, MLflow)
+
+The agent loop that reads the goal and beats the baseline arrives in Weeks 3 and 4.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from agent.llm import LLMClient, MissingAPIKey, QuotaExhausted  # noqa: E402
 from sandbox.runner import DEFAULT_IMAGE, docker_available, image_exists, run_code  # noqa: E402
+from tools.baseline import format_results, run_baseline  # noqa: E402
 from tools.damage_dataset import ALL_OPS, DEFAULT_OPS, LEVELS, damage, score_detection, write_damaged  # noqa: E402
 from tools.profile_dataset import load_table, profile_dataframe, profile_file, summarize_for_llm  # noqa: E402
 from tools.sandbox_ml_check import run_ml_check, suspicious_scores  # noqa: E402
@@ -218,6 +222,55 @@ def cmd_damage(args) -> int:
     return 0
 
 
+def cmd_run(args) -> int:
+    drop = [c.strip() for c in args.drop.split(",")] if args.drop else None
+    print(f"Baseline run on {args.file} (target: {args.target}, {args.folds}-fold CV on the dev rows, holdout {int(args.holdout * 100)}% locked) ...")
+    if args.goal:
+        print(f"Goal noted: {args.goal!r}  (the Planner will use it from Week 3; the baseline does not need it)")
+    s = run_baseline(args.file, args.target, goal=args.goal or "", drop=drop, drop_leaks=args.drop_leaks, final=args.final,
+                     seed=args.seed, folds=args.folds, holdout_frac=args.holdout, memory=args.memory, cpus=args.cpus,
+                     timeout_s=args.timeout, mlflow_log=not args.no_mlflow)
+    if not s.get("ok"):
+        print("\nSTOPPED:", s.get("error"))
+        if s.get("stderr_tail"):
+            print(s["stderr_tail"])
+        if s.get("run_dir"):
+            print("Run folder (kept for inspection):", s["run_dir"])
+        return 1
+    res = s["result"]
+    print(f"\nrun folder: {s['run_dir']}")
+    print(f"task: {s['task']}   rows: {res['rows_total']} -> dev {res['rows_dev']} + holdout {res['rows_holdout']} (locked)"
+          + (f"   excluded (missing target): {res['rows_excluded_missing_target']}" if res["rows_excluded_missing_target"] else ""))
+    if s["profile_warnings"]:
+        print("\nprofile warnings (first 8):")
+        for w in s["profile_warnings"][:8]:
+            print("  -", w[:170])
+    print(f"\nfeatures: {res['features_numeric']} numeric, {res['features_categorical']} categorical"
+          + (f" (whole-number codes treated as categories: {res['coded_categorical']})" if res["coded_categorical"] else ""))
+    if res["numeric_as_text"]:
+        print("numbers stored as text, converted:", res["numeric_as_text"])
+    print("dropped automatically:", res["dropped_columns"] or "none", "  dropped by you or --drop-leaks:", res["dropped_by_user"] or "none")
+    print(f"\n{res['cv_folds']}-fold cross-validation on the dev rows (mean):")
+    for line in format_results(res):
+        print(line)
+    b = res["baseline"]
+    print(f"\nBASELINE TO BEAT: {b['model']}  {b['metric']} = {b['mean']} (+/- {b['std']})")
+    if res["holdout"]:
+        h = res["holdout"]
+        print(f"HOLDOUT (evaluated once, now locked): {h['model']} {h['metrics']}   gap vs CV on {b['metric']}: {h['gap_vs_cv']:+}")
+    else:
+        print("holdout: not evaluated (it stays locked until the final run; use --final once at the very end)")
+    if s["suspicious"]:
+        print("\nSUSPICIOUS: near-perfect score (" + ", ".join(s["suspicious"]) + "). A column probably gives the answer away."
+              + (f" Profile suspects: {s['possible_leaks']}. Rerun with --drop-leaks or --drop <column>." if s["possible_leaks"] else ""))
+    print(f"\npeak memory {res['peak_memory_mb']} MB (limit {s['memory_limit']}), job {res['total_seconds']}s, wall {s['wall_seconds']}s")
+    if s.get("mlflow"):
+        print("MLflow:", s["mlflow"]["mlflow_run_id"], "   view with:", s["mlflow"]["ui_command"])
+    elif s.get("mlflow_error"):
+        print("MLflow logging skipped:", s["mlflow_error"], "(install it with: pip install mlflow)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="autods")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -227,6 +280,21 @@ def main() -> int:
     p.set_defaults(fn=cmd_profile)
     sub.add_parser("sandbox-test").set_defaults(fn=cmd_sandbox_test)
     sub.add_parser("llm-models").set_defaults(fn=cmd_llm_models)
+    r = sub.add_parser("run")
+    r.add_argument("file")
+    r.add_argument("goal", nargs="?", default="", help="goal in plain English (stored; used by the Planner from Week 3)")
+    r.add_argument("--target", required=True)
+    r.add_argument("--drop", help="comma-separated columns to drop before modelling")
+    r.add_argument("--drop-leaks", action="store_true", help="also drop columns the profile suspects of leaking the target")
+    r.add_argument("--final", action="store_true", help="score the locked holdout ONCE (use at the very end)")
+    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--folds", type=int, default=5)
+    r.add_argument("--holdout", type=float, default=0.2)
+    r.add_argument("--memory", default="2g")
+    r.add_argument("--cpus", type=float, default=2.0)
+    r.add_argument("--timeout", type=int, default=900)
+    r.add_argument("--no-mlflow", action="store_true")
+    r.set_defaults(fn=cmd_run)
     c = sub.add_parser("llm-check")
     c.add_argument("--pool", default="all", choices=["all", "strong", "workhorse", "overflow"])
     c.set_defaults(fn=cmd_llm_check)
