@@ -52,7 +52,8 @@ def log_baseline_run(paths, state, profile: dict, result: dict, params: dict | N
                     mlflow.log_metric(f"cv_{model}_{metric}_std", val["std"])
             mlflow.log_metric(f"fit_seconds_{model}", row["seconds"])
         mlflow.log_metric("baseline_score", result["baseline"]["mean"])
-        mlflow.log_metric("peak_memory_mb", result["peak_memory_mb"])
+        if result.get("peak_memory_mb") is not None:              # None on hosts without the `resource` module
+            mlflow.log_metric("peak_memory_mb", result["peak_memory_mb"])
         mlflow.log_metric("job_seconds", result["total_seconds"])
         if result.get("holdout"):
             for metric, val in result["holdout"]["metrics"].items():

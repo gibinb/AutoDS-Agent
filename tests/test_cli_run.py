@@ -1,7 +1,5 @@
 import functools
 import importlib.util
-import subprocess
-import sys
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -14,6 +12,7 @@ import pytest
 pytest.importorskip("sklearn")
 pytest.importorskip("lightgbm")
 
+from tests.helpers import run_python_script  # noqa: E402
 from tools import baseline  # noqa: E402
 
 CLI = Path(__file__).resolve().parents[1] / "scripts" / "cli.py"
@@ -25,7 +24,7 @@ spec.loader.exec_module(cli)
 def local_runner(script, output_dir, data_dir, timeout_s, memory, cpus):
     script = script.replace("'/data/", "'" + str(data_dir).replace("\\", "/") + "/").replace("'/output'", "'" + str(output_dir).replace("\\", "/") + "'")
     t0 = time.monotonic()
-    p = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
+    p = run_python_script(script)
     return SimpleNamespace(ok=p.returncode == 0, stdout=p.stdout, stderr=p.stderr, killed=False, timed_out=False,
                            duration_s=time.monotonic() - t0, returncode=p.returncode)
 

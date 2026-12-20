@@ -7,6 +7,7 @@ import pytest
 pytest.importorskip("sklearn")
 pytest.importorskip("lightgbm")
 
+from tests.helpers import run_python_script  # noqa: E402
 from tools import cross_validate as cv  # noqa: E402
 from tools.make_split import make_split  # noqa: E402
 
@@ -70,7 +71,7 @@ def test_binary_job_returns_the_documented_shape_and_never_touches_the_holdout_b
     assert res["baseline"]["model"] in ("logistic", "lightgbm") and res["baseline"]["mean"] > 0.75
     assert res["holdout"] is None
     assert res["rows_dev"] + res["rows_holdout"] + res["rows_excluded_missing_target"] == 600
-    assert res["rows_holdout"] > 0 and res["cv_folds"] == 5 and res["peak_memory_mb"] > 0
+    assert res["rows_holdout"] > 0 and res["cv_folds"] == 5
 
 
 def test_cross_validation_never_sees_holdout_rows(tmp_path):
@@ -134,3 +135,12 @@ def test_missing_target_column_and_no_features_are_reported(tmp_path):
     sub = tmp_path / "x"
     sub.mkdir()
     assert "no usable feature columns" in cv.run_job(write_job(sub, only, "y", "classification"))["error"]
+
+
+def test_peak_memory_is_a_number_where_available_and_none_otherwise():
+    here = cv.peak_memory_mb()
+    assert here is None or here > 0
+    root = str(__import__("pathlib").Path(__file__).resolve().parents[1])
+    r = run_python_script(f"import sys; sys.path.insert(0, {root!r})\nfrom tools import cross_validate as cv\nprint(cv.peak_memory_mb())", block=("resource",))
+    assert r.returncode == 0, r.stderr[-500:]                          # the library imports fine on a host without `resource`
+    assert r.stdout.strip() == "None"

@@ -1,11 +1,9 @@
-import subprocess
-import sys
-
 import numpy as np
 import pandas as pd
 import pytest
 
 from sandbox.runner import docker_available, image_exists
+from tests.helpers import run_python_script
 from tools import sandbox_ml_check as sm
 
 
@@ -26,9 +24,9 @@ def classification_csv(path, n=500, leak=False, seed=0):
     return path
 
 
-def run_local(csv, target, drop=None, tmp=None):
+def run_local(csv, target, drop=None, tmp=None, block=()):
     script = sm.build_script(str(csv), target, out_dir=str(tmp / "out"), drop=drop)
-    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
+    r = run_python_script(script, block=block)
     return sm.parse_result(r.stdout), r
 
 
@@ -109,3 +107,10 @@ def test_real_ml_job_fits_in_the_sandbox(tmp_path):
     assert r["ok"], r
     assert r["result"]["peak_memory_mb"] < 900
     assert (tmp_path / "o" / "metrics.json").exists()
+
+
+def test_template_runs_on_a_windows_like_host_without_the_resource_module(tmp_path):
+    pytest.importorskip("sklearn"); pytest.importorskip("lightgbm")
+    res, r = run_local(classification_csv(tmp_path / "w.csv"), "churn", tmp=tmp_path, block=("resource",))
+    assert res is not None, r.stderr[-800:]
+    assert res["peak_memory_mb"] is None and res["models"]["lightgbm"]["roc_auc"]["mean"] > 0.75

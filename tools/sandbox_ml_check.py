@@ -22,7 +22,7 @@ from pathlib import Path
 from sandbox.runner import DEFAULT_IMAGE, docker_available, image_exists, run_code
 
 SCRIPT = r'''
-import csv, json, os, re, resource, sys, time, warnings
+import csv, json, os, re, sys, time, warnings
 warnings.filterwarnings("ignore")
 import numpy as np
 import pandas as pd
@@ -43,6 +43,15 @@ N_SPLITS = __N_SPLITS__
 OUT_DIR = __OUT_DIR__
 DROP = __DROP__
 SYMBOLS = "[,\\s$" + chr(0x20B9) + chr(0x20AC) + chr(0xA3) + "%]"   # code points: works in Python re and Arrow regex
+def peak_memory_mb():
+    """Peak memory of this process in MB, or None where the `resource` module does not exist (Windows hosts).
+    Inside the sandbox (Linux) it is always available."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+
 TOKENS = {"", "na", "n/a", "nan", "null", "none", "-", "--", "?", "unknown", "missing", "#n/a", "nil"}
 t_all = time.time()
 
@@ -150,7 +159,7 @@ for name, model in models.items():
     row["seconds"] = round(time.time() - t0, 2)
     results[name] = row
 
-peak_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+peak_mb = peak_memory_mb()
 out = {
     "task": "regression" if regression else "classification",
     "classes": classes,

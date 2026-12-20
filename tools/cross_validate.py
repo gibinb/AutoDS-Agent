@@ -14,7 +14,6 @@ What `run_job(cfg)` does
 """
 import json
 import os
-import resource
 import sys
 import time
 import warnings
@@ -40,6 +39,16 @@ TOKENS = {"", "na", "n/a", "nan", "null", "none", "-", "--", "?", "unknown", "mi
 # do not accept the same escape sequences, but both accept literal characters.
 SYMBOLS = "[,\\s$" + chr(0x20B9) + chr(0x20AC) + chr(0xA3) + "%]"
 MAX_CATEGORIES = 50
+
+
+def peak_memory_mb():
+    """Peak memory of this process in MB, or None where the `resource` module does not exist (Windows hosts).
+    Inside the sandbox (Linux) it is always available."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
 
 
 def clean_text(s):
@@ -237,7 +246,7 @@ def run_job(cfg):
         hm = holdout_metrics(best, X.iloc[hold], y[hold], task, n_classes)
         out["holdout"] = {"model": best_name, "rows": len(hold), "metrics": hm,
                           "gap_vs_cv": round(hm[primary] - real[best_name][primary]["mean"], 4)}
-    out["peak_memory_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    out["peak_memory_mb"] = peak_memory_mb()
     out["total_seconds"] = round(time.time() - t_all, 2)
     out["versions"] = {"python": sys.version.split()[0], "pandas": pd.__version__, "sklearn": sklearn.__version__,
                        "lightgbm": lightgbm.__version__}

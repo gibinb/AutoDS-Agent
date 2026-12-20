@@ -34,6 +34,10 @@ from tools.profile_dataset import load_table, profile_dataframe, profile_file, s
 from tools.sandbox_ml_check import run_ml_check, suspicious_scores  # noqa: E402
 
 
+def _mb(x) -> str:
+    return "n/a" if x is None else f"{x} MB"
+
+
 def new_run_dir(label: str) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in label)
@@ -170,7 +174,7 @@ def cmd_sandbox_ml_test(args) -> int:
     print(f"\n{'model':<16}" + "".join(f"{m:>10}" for m in metrics) + f"{'seconds':>10}")
     for name, row in res["models"].items():
         print(f"{name:<16}" + "".join(f"{row[m]['mean']:>10}" for m in metrics) + f"{row['seconds']:>10}")
-    print(f"\npeak memory: {res['peak_memory_mb']} MB (limit {r['memory_limit']})   job time: {res['total_seconds']}s   wall time incl. container start: {r['wall_seconds']}s")
+    print(f"\npeak memory: {_mb(res['peak_memory_mb'])} (limit {r['memory_limit']})   job time: {res['total_seconds']}s   wall time incl. container start: {r['wall_seconds']}s")
     print("versions:", res["versions"])
     sus = suspicious_scores(res)
     if sus:
@@ -263,7 +267,7 @@ def cmd_run(args) -> int:
     if s["suspicious"]:
         print("\nSUSPICIOUS: near-perfect score (" + ", ".join(s["suspicious"]) + "). A column probably gives the answer away."
               + (f" Profile suspects: {s['possible_leaks']}. Rerun with --drop-leaks or --drop <column>." if s["possible_leaks"] else ""))
-    print(f"\npeak memory {res['peak_memory_mb']} MB (limit {s['memory_limit']}), job {res['total_seconds']}s, wall {s['wall_seconds']}s")
+    print(f"\npeak memory {_mb(res['peak_memory_mb'])} (limit {s['memory_limit']}), job {res['total_seconds']}s, wall {s['wall_seconds']}s")
     if s.get("mlflow"):
         print("MLflow:", s["mlflow"]["mlflow_run_id"], "   view with:", s["mlflow"]["ui_command"])
     elif s.get("mlflow_error"):

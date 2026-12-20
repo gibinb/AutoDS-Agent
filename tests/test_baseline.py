@@ -1,7 +1,6 @@
 import json
-import subprocess
-import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +12,7 @@ pytest.importorskip("sklearn")
 pytest.importorskip("lightgbm")
 
 from agent.state import RunPaths, load_state  # noqa: E402
+from tests.helpers import run_python_script  # noqa: E402
 from tools import baseline as bl  # noqa: E402
 from tools.make_split import HoldoutAlreadyUsed, assert_holdout_unused, load_split  # noqa: E402
 
@@ -32,11 +32,11 @@ def churn_csv(path, n=700, seed=0, leak=False):
     return path
 
 
-def local_runner(script, output_dir, data_dir, timeout_s, memory, cpus):
+def local_runner(script, output_dir, data_dir, timeout_s, memory, cpus, block=()):
     """Stands in for Docker: same script, container paths mapped to real folders."""
     script = script.replace("'/data/", "'" + str(data_dir).replace("\\", "/") + "/").replace("'/output'", "'" + str(output_dir).replace("\\", "/") + "'")
     start = time.monotonic()
-    p = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
+    p = run_python_script(script, block=block)
     return SimpleNamespace(ok=p.returncode == 0, stdout=p.stdout, stderr=p.stderr, killed=False, timed_out=False,
                            duration_s=time.monotonic() - start, returncode=p.returncode)
 
@@ -167,3 +167,22 @@ def test_mlflow_problems_never_fail_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(ml, "log_baseline_run", boom)
     s = bl.run_baseline(churn_csv(tmp_path / "c.csv"), "churn", runs_dir=tmp_path / "runs", sandbox_runner=local_runner)
     assert s["ok"] and "tracking store is locked" in s["mlflow_error"]
+
+
+# ---- a Windows-like host: the `resource` module does not exist ----
+def test_baseline_works_without_the_resource_module(tmp_path):
+    s = bl.run_baseline(churn_csv(tmp_path / "c.csv"), "churn", runs_dir=tmp_path / "runs", mlflow_log=False,
+                        sandbox_runner=partial(local_runner, block=("resource",)))
+    assert s["ok"], s
+    assert s["result"]["peak_memory_mb"] is None and s["result"]["baseline"]["mean"] > 0.75
+
+
+def test_mlflow_logging_copes_with_missing_peak_memory(tmp_path):
+    pytest.importorskip("mlflow")
+    from tracking.mlflow_logger import log_baseline_run
+
+    s = bl.run_baseline(churn_csv(tmp_path / "c.csv"), "churn", runs_dir=tmp_path / "runs", mlflow_log=False,
+                        sandbox_runner=partial(local_runner, block=("resource",)))
+    paths = RunPaths(Path(s["run_dir"]))
+    out = log_baseline_run(paths, load_state(paths), json.loads(paths.profile_json.read_text()), s["result"], base=tmp_path / "mlruns")
+    assert out["mlflow_run_id"]
