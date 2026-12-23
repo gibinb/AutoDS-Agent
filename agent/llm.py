@@ -97,7 +97,7 @@ class GeminiBackend:
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             # HttpOptions.timeout is in MILLISECONDS (google-genai 3.9.0)
-            http_options=types.HttpOptions(timeout=int(timeout_s * 1000)) if timeout_s else None,
+            http_options=types.HttpOptions(timeout=int(max(timeout_s, 10) * 1000)) if timeout_s else None,  # API minimum is 10 s
         )
         r = self.client.models.generate_content(model=model_id, contents=contents, config=cfg)
         usage = getattr(r, "usage_metadata", None)
