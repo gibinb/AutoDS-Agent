@@ -7,3 +7,6 @@ google-genai
 tzdata
 pytest
 mlflow
+langgraph
+tenacity
+lightgbm
