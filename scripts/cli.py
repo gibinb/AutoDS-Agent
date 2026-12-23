@@ -27,7 +27,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agent.llm import LLMClient, MissingAPIKey, QuotaExhausted  # noqa: E402
+from agent.llm import LLMClient, MissingAPIKey, QuotaExhausted, ReplayMiss  # noqa: E402
+from agent.plan import save_plan  # noqa: E402
+from agent.planner import PlanFailed, approve_plan, make_plan  # noqa: E402
+from agent.state import RunPaths, load_state, save_state  # noqa: E402
 from sandbox.runner import DEFAULT_IMAGE, docker_available, image_exists, run_code  # noqa: E402
 from tools.baseline import format_results, run_baseline  # noqa: E402
 from tools.damage_dataset import ALL_OPS, DEFAULT_OPS, LEVELS, damage, score_detection, write_damaged  # noqa: E402
@@ -302,6 +305,34 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_plan(args) -> int:
+    print("Running the baseline first (no LLM) ...")
+    s = run_baseline(args.file, args.target, goal=args.goal, mlflow_log=False)
+    if not s.get("ok"):
+        print("STOPPED:", s.get("error"))
+        return 1
+    res, paths = s["result"], RunPaths(Path(s["run_dir"]))
+    columns = list(load_table(paths.input_csv, nrows=1)[0].columns)
+    n_classes = len(res["classes"] or [])
+    b = res["baseline"]
+    print(f"Baseline to beat: {b['model']} {b['metric']} = {b['mean']}")
+    print("Asking the Planner (strong tier; can take a minute or two) ...\n")
+    try:
+        plan, model, calls = make_plan(LLMClient(), paths.root, args.goal, columns, args.target, s["task"], n_classes,
+                                       paths.profile_txt.read_text(encoding="utf-8"), b, fresh=args.fresh)
+    except (PlanFailed, QuotaExhausted, MissingAPIKey, ReplayMiss) as e:
+        print("STOPPED:", e)
+        return 1
+    plan_path = save_plan(paths.root / "plan.json", plan)
+    print(f"Plan from {model} ({calls} call(s))\n")
+    approved = approve_plan(plan_path, columns, args.target, s["task"], n_classes, auto=args.yes)
+    state = load_state(paths)
+    state.status = "plan_approved" if approved else "plan_rejected"
+    save_state(paths, state)
+    print(f"\n{state.status}: {plan_path}")
+    return 0 if approved else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="autods")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -326,6 +357,13 @@ def main() -> int:
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--no-mlflow", action="store_true")
     r.set_defaults(fn=cmd_run)
+    pl = sub.add_parser("plan")
+    pl.add_argument("file")
+    pl.add_argument("goal")
+    pl.add_argument("--target", required=True)
+    pl.add_argument("--yes", action="store_true", help="approve the plan without asking (evaluation runs)")
+    pl.add_argument("--fresh", action="store_true", help="ignore the cached answer (uses quota)")
+    pl.set_defaults(fn=cmd_plan)
     sub.add_parser("llm-stats").set_defaults(fn=cmd_llm_stats)
     c = sub.add_parser("llm-check")
     c.add_argument("--pool", default="all", choices=["all", "strong", "workhorse", "overflow"])
