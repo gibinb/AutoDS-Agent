@@ -17,6 +17,7 @@ python scripts/cli.py llm-models                   # pools and today's usage
 python scripts/cli.py llm-test --tier workhorse    # one tiny request (uses 1 quota unit)
 python scripts/cli.py profile data/telco.csv --target Churn
 python scripts/cli.py llm-check                    # one tiny request to every model (about 7 quota units)
+python scripts/cli.py llm-stats                    # latency, timeouts and failures per model (from .cache/calls.jsonl)
 python scripts/cli.py sandbox-ml-test data/telco.csv --target Churn            # real ML job inside the sandbox
 python scripts/cli.py sandbox-ml-test data/titanic.csv --target survived --drop alive   # honest score without the leaking column
 python scripts/cli.py damage data/titanic.csv --target survived --level medium --seed 1  # plant problems, score the profiler

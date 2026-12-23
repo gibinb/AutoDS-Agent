@@ -3,8 +3,9 @@
   python scripts/cli.py profile data.csv --target churn   profile a dataset, save results in runs/
   python scripts/cli.py sandbox-test                      check the Docker sandbox end to end
   python scripts/cli.py llm-models                        show model pools and today's usage
-  python scripts/cli.py llm-test --tier workhorse         send ONE tiny request (uses 1 quota unit)
+  python scripts/cli.py llm-test --tier workhorse [--fresh]  send ONE tiny request (uses 1 quota unit; --fresh skips the cache)
   python scripts/cli.py llm-check [--pool strong]         one tiny request to EVERY model (about 7 quota units)
+  python scripts/cli.py llm-stats                         latency, timeouts and failures per model, from .cache/calls.jsonl
   python scripts/cli.py sandbox-ml-test data/telco.csv --target Churn [--drop col1,col2]
                                                           run a real ML job (3 models, 5-fold CV) inside the sandbox
   python scripts/cli.py damage data/titanic.csv --target survived [--level medium] [--seed 1]
@@ -99,16 +100,42 @@ def cmd_sandbox_test(_args) -> int:
 
 def cmd_llm_models(_args) -> int:
     client = LLMClient()
-    print(f"{'pool':<10} {'model':<24} {'used today':>10} {'daily limit':>12}")
-    for pool, model, used, limit in client.model_table():
-        print(f"{pool:<10} {model:<24} {used:>10} {limit:>12}")
+    used = client.usage_today()
+    print(f"{'pool':<10} {'model':<24} {'used today':>10} {'daily limit':>12} {'timeout':>8} {'min tokens':>11}")
+    for pool, specs in client.pools.items():
+        for sp in specs:
+            to = f"{sp.timeout_s:g}s" if sp.timeout_s else "none"
+            print(f"{pool:<10} {sp.id:<24} {used.get(sp.id, 0):>10} {sp.rpd:>12} {to:>8} {sp.min_output_tokens:>11}")
+    return 0
+
+
+def cmd_llm_stats(_args) -> int:
+    client = LLMClient()
+    rows = client.stats()
+    if not rows:
+        print("No calls logged yet (.cache/calls.jsonl). Run `llm-check` or `llm-test`, or use the agent, then try again.")
+        return 0
+    limits = {sp.id: sp.timeout_s for specs in client.pools.values() for sp in specs}
+    print(f"{'model':<24} {'calls':>5} {'ok':>4} {'median':>8} {'p95':>8} {'max':>8} {'limit':>7} {'suggest':>8}  other outcomes")
+    for r in rows:
+        st = r["statuses"]
+        ok = st.get("ok", 0)
+        other = ", ".join(f"{k}={v}" for k, v in sorted(st.items()) if k != "ok") or "-"
+        med = f"{r['median_s']}s" if "median_s" in r else "-"
+        p95 = f"{r['p95_s']}s" if "p95_s" in r else "-"
+        mx = f"{r['max_s']}s" if "max_s" in r else "-"
+        lim = limits.get(r["model"])
+        sug = f"{max(20, round(1.5 * r['p95_s']))}s" if ("p95_s" in r and ok >= 10) else "-"      # too few calls: the p95 is just the slowest call
+        print(f"{r['model']:<24} {r['calls']:>5} {ok:>4} {med:>8} {p95:>8} {mx:>8} {(f'{lim:g}s' if lim else 'none'):>7} {sug:>8}  {other}")
+    print("\nsuggest = about 1.5 x the p95 latency of successful calls (at least 20 s), shown only after 10 successful calls. Change `timeouts_s` in configs/models.yaml "
+          "only for models with at least 10 successful calls (shown as '-' before that); a few slow outliers are exactly what the limit is for.")
     return 0
 
 
 def cmd_llm_test(args) -> int:
     client = LLMClient()
     try:
-        r = client.complete("Reply with exactly five words.", tier=args.tier, max_output_tokens=256)
+        r = client.complete("Reply with exactly five words.", tier=args.tier, max_output_tokens=256, use_cache=not args.fresh)
     except QuotaExhausted as e:
         print("Quota problem:", e)
         return 1
@@ -299,6 +326,7 @@ def main() -> int:
     r.add_argument("--timeout", type=int, default=900)
     r.add_argument("--no-mlflow", action="store_true")
     r.set_defaults(fn=cmd_run)
+    sub.add_parser("llm-stats").set_defaults(fn=cmd_llm_stats)
     c = sub.add_parser("llm-check")
     c.add_argument("--pool", default="all", choices=["all", "strong", "workhorse", "overflow"])
     c.set_defaults(fn=cmd_llm_check)
@@ -321,6 +349,7 @@ def main() -> int:
     dm.set_defaults(fn=cmd_damage)
     t = sub.add_parser("llm-test")
     t.add_argument("--tier", default="workhorse", choices=["strong", "workhorse", "overflow"])
+    t.add_argument("--fresh", action="store_true", help="skip the cache and make a real request (uses quota)")
     t.set_defaults(fn=cmd_llm_test)
     args = ap.parse_args()
     return args.fn(args)
