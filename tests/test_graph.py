@@ -65,3 +65,13 @@ def test_stops_after_three_fixes(tmp_path):
 def test_extract_code():
     assert extract_code("sure\n```python\nx = 1\n```\n") == "x = 1\n"
     assert extract_code("x = 1") == "x = 1\n"
+
+
+def test_planted_fault_is_fixed_and_labelled(tmp_path):
+    paths = approved_run(tmp_path)
+    client = Fake(GOOD, GOOD)
+    s = run_agent(paths.root, client, show=lambda *_: None, break_first=True, sandbox_runner=local_sandbox)
+    assert s["ok"] and s["planted_fault"] and s["attempts"] == 2
+    assert "planted_missing_column" in client.prompts[1]
+    assert load_state(paths).status == "plan_approved"
+    assert (paths.root / "outputs" / "agent_result_fault.json").exists()

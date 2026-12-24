@@ -17,6 +17,12 @@ from tools.recipe_run import run_recipe_attempt
 
 PROMPTS = Path(__file__).with_name("prompts")
 MAX_FIXES = 3
+FAULT = '    X["_check"] = X["planted_missing_column"]  # planted fault\n'
+
+
+def plant_fault(recipe: str) -> str:
+    """Break the first recipe on purpose, to show the Debugger working. Always reported as planted."""
+    return re.sub(r"(def transform\(X\):[^\n]*\n)", lambda m: m.group(1) + FAULT, recipe, count=1)
 
 
 class LoopState(TypedDict):
@@ -31,7 +37,7 @@ def extract_code(text: str) -> str:
     return (blocks[0] if blocks else text).strip() + "\n"
 
 
-def build_graph(client, execute, context: str, fresh: bool = False, show=print):
+def build_graph(client, execute, context: str, fresh: bool = False, show=print, break_first: bool = False):
     coder = (PROMPTS / "coder.md").read_text(encoding="utf-8")
     debugger = (PROMPTS / "debugger.md").read_text(encoding="utf-8") + "\n" + coder
 
@@ -42,7 +48,11 @@ def build_graph(client, execute, context: str, fresh: bool = False, show=print):
 
     def code(state):
         show("Coder is writing the recipe ...")
-        return {"recipe": ask(coder, context)}
+        recipe = ask(coder, context)
+        if break_first:
+            show("PLANTED FAULT: a missing column is added to the first recipe on purpose")
+            recipe = plant_fault(recipe)
+        return {"recipe": recipe}
 
     def run(state):
         number = state["attempts"] + 1
@@ -71,7 +81,7 @@ def build_graph(client, execute, context: str, fresh: bool = False, show=print):
     return g.compile()
 
 
-def run_agent(run_dir, client, fresh=False, show=print, **runner) -> dict:
+def run_agent(run_dir, client, fresh=False, show=print, break_first=False, **runner) -> dict:
     """Run the loop on a run folder whose plan was approved. Returns a summary dict."""
     paths = RunPaths(Path(run_dir))
     state = load_state(paths)
@@ -85,10 +95,10 @@ def run_agent(run_dir, client, fresh=False, show=print, **runner) -> dict:
     drop = [d["column"] for d in plan["drop_columns"]]
 
     def execute(recipe, number):
-        return run_recipe_attempt(recipe, paths.input_csv, paths.splits_json, paths.attempt_dir(number + 1, "agent"),
+        return run_recipe_attempt(recipe, paths.input_csv, paths.splits_json, paths.attempt_dir(number + 1, "fault" if break_first else "agent"),
                                   state.target, state.task, plan["models"], drop=drop, **runner)
 
-    final = build_graph(client, execute, context, fresh, show).invoke(
+    final = build_graph(client, execute, context, fresh, show, break_first).invoke(
         {"recipe": "", "error": "", "result": None, "attempts": 0})
     result = final["result"]
     summary = {"ok": bool(result), "attempts": final["attempts"], "baseline": baseline["baseline"],
@@ -98,9 +108,11 @@ def run_agent(run_dir, client, fresh=False, show=print, **runner) -> dict:
         summary.update(best=best, metrics=result["models"][best["model"]], models=result["models"],
                        baseline_metrics=baseline["models"][baseline["baseline"]["model"]],
                        delta=round(best["mean"] - baseline["baseline"]["mean"], 4))
-    state.status = "agent_done" if result else "agent_failed"
-    state.attempts.append({k: summary.get(k) for k in ("ok", "attempts", "best", "delta")})
+    summary["planted_fault"] = break_first
+    if not break_first:                            # a fault test never overwrites the real result
+        state.status = "agent_done" if result else "agent_failed"
+    state.attempts.append({k: summary.get(k) for k in ("ok", "attempts", "best", "delta", "planted_fault")})
     save_state(paths, state)
-    out = paths.root / "outputs" / "agent_result.json"
+    out = paths.root / "outputs" / ("agent_result_fault.json" if break_first else "agent_result.json")
     out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary

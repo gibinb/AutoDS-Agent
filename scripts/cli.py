@@ -345,7 +345,7 @@ def cmd_agent(args) -> int:
         run_dir = max(approved, key=lambda p: (p / "state.json").stat().st_mtime)
     print(f"Run folder: {run_dir}")
     try:
-        s = run_agent(run_dir, LLMClient(), fresh=args.fresh)
+        s = run_agent(run_dir, LLMClient(), fresh=args.fresh, break_first=args.break_first)
     except (ValueError, FileNotFoundError, QuotaExhausted, MissingAPIKey, ReplayMiss) as e:
         print("STOPPED:", e)
         return 1
@@ -394,6 +394,8 @@ def main() -> int:
     ag = sub.add_parser("agent")
     ag.add_argument("run_dir", nargs="?", help="run folder with an approved plan (default: the latest one)")
     ag.add_argument("--fresh", action="store_true", help="ignore cached answers (uses quota)")
+    ag.add_argument("--break", dest="break_first", action="store_true",
+                    help="plant a fault in the first recipe to test the Debugger")
     ag.set_defaults(fn=cmd_agent)
     sub.add_parser("llm-stats").set_defaults(fn=cmd_llm_stats)
     c = sub.add_parser("llm-check")
@@ -421,7 +423,13 @@ def main() -> int:
     t.add_argument("--fresh", action="store_true", help="skip the cache and make a real request (uses quota)")
     t.set_defaults(fn=cmd_llm_test)
     args = ap.parse_args()
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except Exception as e:  # noqa: BLE001
+        if "getaddrinfo" not in str(e):
+            raise
+        print("STOPPED: no internet connection (the server name could not be looked up). Reconnect and run again.")
+        return 1
 
 
 if __name__ == "__main__":
