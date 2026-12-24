@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from agent.graph import run_agent  # noqa: E402
 from agent.llm import LLMClient, MissingAPIKey, QuotaExhausted, ReplayMiss  # noqa: E402
 from agent.plan import save_plan  # noqa: E402
 from agent.planner import PlanFailed, approve_plan, make_plan  # noqa: E402
@@ -333,6 +334,32 @@ def cmd_plan(args) -> int:
     return 0 if approved else 1
 
 
+def cmd_agent(args) -> int:
+    run_dir = Path(args.run_dir) if args.run_dir else None
+    if run_dir is None:
+        approved = [p.parent for p in (ROOT / "runs").glob("*/state.json")
+                    if '"plan_approved"' in p.read_text(encoding="utf-8")]
+        if not approved:
+            print("No approved plan is waiting. Run `plan` first, or give a run folder.")
+            return 1
+        run_dir = max(approved, key=lambda p: (p / "state.json").stat().st_mtime)
+    print(f"Run folder: {run_dir}")
+    try:
+        s = run_agent(run_dir, LLMClient(), fresh=args.fresh)
+    except (ValueError, FileNotFoundError, QuotaExhausted, MissingAPIKey, ReplayMiss) as e:
+        print("STOPPED:", e)
+        return 1
+    if not s["ok"]:
+        print(f"\nThe agent failed after {s['attempts']} attempts. Last error:\n{s['error'][-1000:]}")
+        return 1
+    print(f"\n{'':<10}{'model':<15}" + "".join(f"{m:>11}" for m in s["metrics"] if m != "seconds"))
+    for label, name, row in (("baseline", s["baseline"]["model"], s["baseline_metrics"]),
+                             ("agent", s["best"]["model"], s["metrics"])):
+        print(f"{label:<10}{name:<15}" + "".join(f"{v['mean']:>11}" for m, v in row.items() if m != "seconds"))
+    print(f"\n{s['best']['metric']} change vs baseline: {s['delta']:+}  (attempts: {s['attempts']}, dev rows only)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="autods")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -364,6 +391,10 @@ def main() -> int:
     pl.add_argument("--yes", action="store_true", help="approve the plan without asking (evaluation runs)")
     pl.add_argument("--fresh", action="store_true", help="ignore the cached answer (uses quota)")
     pl.set_defaults(fn=cmd_plan)
+    ag = sub.add_parser("agent")
+    ag.add_argument("run_dir", nargs="?", help="run folder with an approved plan (default: the latest one)")
+    ag.add_argument("--fresh", action="store_true", help="ignore cached answers (uses quota)")
+    ag.set_defaults(fn=cmd_agent)
     sub.add_parser("llm-stats").set_defaults(fn=cmd_llm_stats)
     c = sub.add_parser("llm-check")
     c.add_argument("--pool", default="all", choices=["all", "strong", "workhorse", "overflow"])
