@@ -345,7 +345,7 @@ def cmd_agent(args) -> int:
         run_dir = max(approved, key=lambda p: (p / "state.json").stat().st_mtime)
     print(f"Run folder: {run_dir}")
     try:
-        s = run_agent(run_dir, LLMClient(), fresh=args.fresh, break_first=args.break_first)
+        s = run_agent(run_dir, LLMClient(), fresh=args.fresh, break_first=args.break_first, mlflow_log=True)
     except (ValueError, FileNotFoundError, QuotaExhausted, MissingAPIKey, ReplayMiss) as e:
         print("STOPPED:", e)
         return 1

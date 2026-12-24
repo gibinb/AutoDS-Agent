@@ -75,3 +75,13 @@ def test_planted_fault_is_fixed_and_labelled(tmp_path):
     assert "planted_missing_column" in client.prompts[1]
     assert load_state(paths).status == "plan_approved"
     assert (paths.root / "outputs" / "agent_result_fault.json").exists()
+
+
+def test_every_attempt_is_tracked(tmp_path):
+    mlflow = pytest.importorskip("mlflow")
+    paths = approved_run(tmp_path)
+    run_agent(paths.root, Fake(BAD, GOOD), show=lambda *_: None, mlflow_log=True, mlflow_base=tmp_path / "ml",
+              sandbox_runner=local_sandbox)
+    assert (paths.attempt_dir(3, "agent") / "metrics.json").exists()
+    runs = mlflow.search_runs(experiment_names=["autods-agent"])
+    assert sorted(runs["tags.ok"]) == ["False", "True"]

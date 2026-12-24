@@ -1,6 +1,7 @@
 """HOST side: run one recipe in the sandbox. Only the DEV rows are mounted, so the holdout is not even there."""
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -43,6 +44,7 @@ def run_recipe_attempt(recipe: str, input_csv, splits_json, attempt_dir, target:
     (attempt / "stderr.txt").write_text(res.stderr, encoding="utf-8")
     parsed = parse_result(res.stdout)
     if res.ok and parsed and "error" not in parsed:
+        (attempt / "metrics.json").write_text(json.dumps(parsed, indent=2), encoding="utf-8")
         return {"ok": True, "result": parsed, "error": ""}
     if res.timed_out:
         error = "timed out"

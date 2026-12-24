@@ -65,3 +65,38 @@ def log_baseline_run(paths, state, profile: dict, result: dict, params: dict | N
                 mlflow.log_artifact(str(f), artifact_path="baseline")
         return {"mlflow_run_id": run.info.run_id, "experiment": EXPERIMENT, "tracking_uri": uri,
                 "ui_command": "mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db"}
+
+
+def log_agent_attempt(paths, state, number: int, folder, out: dict, planted_fault: bool = False, base: Path | None = None) -> str:
+    """One MLflow run per agent attempt, failed ones included. Returns the MLflow run id."""
+    import mlflow
+
+    base_dir = Path(base) if base else ROOT / "mlruns"
+    mlflow.set_tracking_uri(tracking_uri(base_dir))
+    exp = mlflow.get_experiment_by_name(EXPERIMENT)
+    if exp is None:
+        art = (base_dir / "artifacts").resolve()
+        art.mkdir(parents=True, exist_ok=True)
+        exp_id = mlflow.create_experiment(EXPERIMENT, artifact_location=art.as_uri())
+    else:
+        exp_id = exp.experiment_id
+
+    with mlflow.start_run(experiment_id=exp_id, run_name=f"{state.run_id}_attempt{number}") as run:
+        mlflow.set_tags({"run_id": state.run_id, "dataset": state.source_file, "stage": "agent", "task": state.task,
+                         "attempt": str(number), "ok": str(out["ok"]), "planted_fault": str(planted_fault)})
+        if out["ok"]:
+            result = out["result"]
+            for model, row in result["models"].items():
+                for metric, val in row.items():
+                    if isinstance(val, dict):
+                        mlflow.log_metric(f"cv_{model}_{metric}", val["mean"])
+                        mlflow.log_metric(f"cv_{model}_{metric}_std", val["std"])
+            mlflow.log_metric("best_score", result["baseline"]["mean"])
+            mlflow.log_param("best_model", result["baseline"]["model"])
+        else:
+            mlflow.log_text(out["error"], "agent/error.txt")
+        for name in ("recipe.py", "metrics.json", "script.py"):
+            if (Path(folder) / name).exists():
+                mlflow.log_artifact(str(Path(folder) / name), artifact_path="agent")
+        mlflow.log_artifact(str(paths.root / "plan.json"), artifact_path="agent")
+        return run.info.run_id

@@ -81,7 +81,8 @@ def build_graph(client, execute, context: str, fresh: bool = False, show=print, 
     return g.compile()
 
 
-def run_agent(run_dir, client, fresh=False, show=print, break_first=False, **runner) -> dict:
+def run_agent(run_dir, client, fresh=False, show=print, break_first=False, mlflow_log=False, mlflow_base=None,
+              **runner) -> dict:
     """Run the loop on a run folder whose plan was approved. Returns a summary dict."""
     paths = RunPaths(Path(run_dir))
     state = load_state(paths)
@@ -95,8 +96,17 @@ def run_agent(run_dir, client, fresh=False, show=print, break_first=False, **run
     drop = [d["column"] for d in plan["drop_columns"]]
 
     def execute(recipe, number):
-        return run_recipe_attempt(recipe, paths.input_csv, paths.splits_json, paths.attempt_dir(number + 1, "fault" if break_first else "agent"),
-                                  state.target, state.task, plan["models"], drop=drop, **runner)
+        folder = paths.attempt_dir(number + 1, "fault" if break_first else "agent")
+        out = run_recipe_attempt(recipe, paths.input_csv, paths.splits_json, folder,
+                                 state.target, state.task, plan["models"], drop=drop, **runner)
+        if mlflow_log:                              # tracking must never stop the run
+            try:
+                from tracking.mlflow_logger import log_agent_attempt
+
+                log_agent_attempt(paths, state, number, folder, out, planted_fault=break_first, base=mlflow_base)
+            except Exception as e:  # noqa: BLE001
+                show(f"  MLflow logging skipped: {type(e).__name__}: {e}")
+        return out
 
     final = build_graph(client, execute, context, fresh, show, break_first).invoke(
         {"recipe": "", "error": "", "result": None, "attempts": 0})
