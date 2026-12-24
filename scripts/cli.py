@@ -308,7 +308,7 @@ def cmd_run(args) -> int:
 
 def cmd_plan(args) -> int:
     print("Running the baseline first (no LLM) ...")
-    s = run_baseline(args.file, args.target, goal=args.goal, mlflow_log=False)
+    s = run_baseline(args.file, args.target, goal=args.goal, mlflow_log=False, drop_leaks=True)
     if not s.get("ok"):
         print("STOPPED:", s.get("error"))
         return 1
