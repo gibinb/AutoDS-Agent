@@ -68,7 +68,7 @@ def test_baseline_run_creates_everything_the_architecture_promises(tmp_path):
 def test_the_script_that_ran_is_saved_exactly_and_is_self_contained(tmp_path):
     s = run(tmp_path)
     script = (Path(s["attempt_dir"]) / "script.py").read_text()
-    assert "def run_job(cfg)" in script and "RESULT_JSON:" in script
+    assert "def run_job(cfg" in script and "RESULT_JSON:" in script
     assert "from tools" not in script and "import tools" not in script       # nothing from this project is imported inside the sandbox
 
 

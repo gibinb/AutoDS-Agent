@@ -27,7 +27,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
-from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, r2_score, recall_score, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, precision_score, r2_score, recall_score, roc_auc_score
 from sklearn.model_selection import KFold, StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
@@ -160,9 +160,9 @@ def make_models(task, num_cols, cat_cols, seed):
         }
     return {
         "dummy_majority": DummyClassifier(strategy="most_frequent"),
-        "logistic": Pipeline([("pre", _preprocessor(num_cols, cat_cols, True)), ("m", LogisticRegression(max_iter=1000))]),
+        "logistic": Pipeline([("pre", _preprocessor(num_cols, cat_cols, True)), ("m", LogisticRegression(max_iter=1000, class_weight="balanced"))]),
         "lightgbm": Pipeline([("pre", _preprocessor(num_cols, cat_cols, False)),
-                              ("m", LGBMClassifier(n_estimators=200, learning_rate=0.05, random_state=seed, verbose=-1, n_jobs=2))]),
+                              ("m", LGBMClassifier(class_weight="balanced", n_estimators=200, learning_rate=0.05, random_state=seed, verbose=-1, n_jobs=2))]),
     }
 
 
@@ -170,7 +170,7 @@ def scoring_for(task, n_classes):
     if task == "regression":
         return {"r2": "r2", "rmse": "neg_root_mean_squared_error", "mae": "neg_mean_absolute_error"}, "r2"
     if n_classes == 2:
-        return {"roc_auc": "roc_auc", "f1": "f1", "recall": "recall", "accuracy": "accuracy"}, "roc_auc"
+        return {"roc_auc": "roc_auc", "f1": "f1", "recall": "recall", "precision": "precision", "accuracy": "accuracy"}, "roc_auc"
     return {"accuracy": "accuracy", "f1_macro": "f1_macro"}, "f1_macro"
 
 
@@ -182,11 +182,11 @@ def holdout_metrics(model, X, y, task, n_classes):
     if n_classes == 2:
         proba = model.predict_proba(X)[:, 1]
         return {"roc_auc": round(float(roc_auc_score(y, proba)), 4), "f1": round(float(f1_score(y, pred)), 4),
-                "recall": round(float(recall_score(y, pred)), 4), "accuracy": round(float(accuracy_score(y, pred)), 4)}
+                "recall": round(float(recall_score(y, pred)), 4), "precision": round(float(precision_score(y, pred, zero_division=0)), 4), "accuracy": round(float(accuracy_score(y, pred)), 4)}
     return {"accuracy": round(float(accuracy_score(y, pred)), 4), "f1_macro": round(float(f1_score(y, pred, average="macro")), 4)}
 
 
-def run_job(cfg):
+def run_job(cfg, model_factory=None):
     t_all = time.time()
     raw = pd.read_csv(cfg["data_csv"], dtype=str, keep_default_na=False, encoding="utf-8", encoding_errors="replace")
     splits = json.load(open(cfg["splits_json"], encoding="utf-8"))
@@ -211,7 +211,7 @@ def run_job(cfg):
         folds = max(2, min(int(cfg.get("folds", 5)), smallest))
         cv = StratifiedKFold(folds, shuffle=True, random_state=seed) if smallest >= 2 else KFold(folds, shuffle=True, random_state=seed)
 
-    models = make_models(task, num_cols, cat_cols, seed)
+    models = (model_factory or make_models)(task, num_cols, cat_cols, seed)
     results = {}
     for name, model in models.items():
         t0 = time.time()

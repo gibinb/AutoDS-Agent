@@ -45,7 +45,7 @@ def format_results(res: dict) -> list[str]:
     if res["task"] == "regression":
         metrics = ["r2", "rmse", "mae"]
     elif res.get("classes") and len(res["classes"]) == 2:
-        metrics = ["roc_auc", "f1", "recall", "accuracy"]
+        metrics = ["roc_auc", "f1", "recall", "precision", "accuracy"]
     else:
         metrics = ["accuracy", "f1_macro"]
     lines = [f"{'model':<16}" + "".join(f"{m:>11}" for m in metrics) + f"{'seconds':>10}"]

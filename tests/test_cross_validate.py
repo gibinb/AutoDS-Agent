@@ -93,7 +93,7 @@ def test_final_scores_the_holdout_once_with_a_gap_against_cv(tmp_path):
     res = cv.run_job(write_job(tmp_path, raw_table(), "churn", "classification", final=True))
     h = res["holdout"]
     assert h["model"] == res["baseline"]["model"] and h["rows"] == res["rows_holdout"]
-    assert set(h["metrics"]) == {"roc_auc", "f1", "recall", "accuracy"}
+    assert set(h["metrics"]) == {"roc_auc", "f1", "recall", "precision", "accuracy"}
     assert abs(h["gap_vs_cv"]) < 0.1                                                      # honest model, small gap
 
 
