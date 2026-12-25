@@ -1,7 +1,8 @@
-# Free-tier limits copied from the AI Studio dashboard on 2026-12-12 and re-checked on 2026-12-13.
+# Free-tier limits copied from the AI Studio dashboard on 2026-12-12, re-checked on 2026-12-13 and 2026-12-24.
 # Model IDs were checked against client.models.list() on 2026-12-13.
 # Being in the API list does not guarantee that the free tier can call a model.
-# Only gemini-3.5-flash-lite has been called so far; the other models get tested the first time they are used.
+# The router tries the models of a pool in the order listed. 2026-12-24: gemini-3.6-flash moved ahead of
+# gemini-3.8-flash (llm-stats: 3.6 answered 4 of 5 calls, 3.8 answered 0 of 6). Small samples: check again later.
 # A model with a wrong ID is skipped automatically (404 -> disabled for the session), so it will not crash the agent.
 # Re-check https://aistudio.google.com/rate-limit before big evaluation runs.
 
@@ -33,8 +34,8 @@ min_output_tokens:
 pools:
   # Few, important calls: Planner, Critic, Reporter
   strong:
-    - {id: gemini-3.8-flash,  rpm: 5, tpm: 250000, rpd: 20}
     - {id: gemini-3.6-flash,  rpm: 5, tpm: 250000, rpd: 20}
+    - {id: gemini-3.8-flash,  rpm: 5, tpm: 250000, rpd: 20}
     - {id: gemini-4-hydrogen, rpm: 5, tpm: 250000, rpd: 20}
 
   # Many calls: Coder, Debugger
